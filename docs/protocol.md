@@ -69,6 +69,38 @@ Effect:
 PACE OK 15 105
 ```
 
+### HOLD
+
+```text
+HOLD <shift_setup_ms> <key_hold_ms>
+```
+
+Example:
+
+```text
+HOLD 12 12
+```
+
+Effect:
+
+- configures how the firmware separates the modifier from the key in time when typing
+  shifted characters (uppercase letters and symbols such as `% : " _`)
+- `shift_setup_ms`: pause after pressing Shift and before releasing it
+- `key_hold_ms`: how long the key itself is held down
+- both values are clamped to `0..100` ms
+- responds on TX with:
+
+```text
+HOLD OK 12 12
+```
+
+This exists to fix **Shift loss on RDP / VDI targets** (e.g. Termidesk). Such remote-input
+channels decompose the atomic `Shift+key` USB HID report into separate events and can race
+them, dropping the modifier. Spreading the press/release out in time makes each transition a
+clean, separately-registered event. On a physical USB host the default `12 12` is imperceptible.
+Increase (e.g. `HOLD 20 20`) if Shift is still occasionally dropped; `PACE` does **not** help
+here, because it only affects the gap *between* characters, not the timing *within* one.
+
 ## Status notifications
 
 ### CONNECTED

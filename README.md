@@ -49,6 +49,7 @@ An ESP32-S3 board with **two USB-C ports**:
   - one **TX** characteristic for notifications / acknowledgements
 - The sender authenticates with `AUTH <password>`
 - The sender configures typing speed with `PACE <char_ms> <enter_ms>`
+- Modifier timing can be tuned with `HOLD <shift_setup_ms> <key_hold_ms>` (for RDP/VDI targets)
 - Text is sent in chunks
 - The board acknowledges each chunk with `RCV <n> FREE <m>`
 - When the typing queue is fully drained, the board sends `DRAIN`
@@ -65,6 +66,7 @@ An ESP32-S3 board with **two USB-C ports**:
 - English typing
 - Russian typing through keyboard-layout mapping
 - configurable pacing
+- configurable modifier timing for reliable Shift on RDP/VDI targets
 - reliable chunked delivery with resume-on-reconnect
 - final `DRAIN` confirmation
 - two sender modes:
@@ -208,6 +210,26 @@ blekbd-file-human ./config.yml
 - keep the target editor focused
 - try a simpler editor such as Notepad
 - avoid IDE auto-format / auto-indent during tests
+
+### Shift is lost / case is scrambled on a remote or VDI target
+
+Symptoms: uppercase comes out mixed-case (`USERPROFILE` → `uSERProfiLe`) and shifted symbols
+turn into their unshifted key (`%`→`5`, `:`→`;`, `"`→`'`, `_`→`-`).
+
+Cause: some remote-input channels (RDP, and VDI clients such as **Termidesk**) decompose the
+atomic `Shift+key` USB HID report into separate events and race them, dropping the modifier.
+This does not happen on a physical USB host or on VDI clients that pass HID through cleanly
+(e.g. Citrix worked, Termidesk over RDP did not).
+
+Fix: the firmware separates the modifier from the key in time. Increase the separation over
+BLE without reflashing:
+
+```text
+HOLD 20 20
+```
+
+Raise further (`25 25`, `30 30`) until Shift is stable. Note: `PACE` does **not** help here —
+it only changes the gap *between* characters, while the race is *within* a single character.
 
 ### Russian text looks broken
 

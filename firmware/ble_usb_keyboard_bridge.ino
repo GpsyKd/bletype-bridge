@@ -28,6 +28,17 @@ static bool g_authed = false;
 static volatile uint16_t g_charDelayMs  = 6;
 static volatile uint16_t g_enterDelayMs = 35;
 
+/* ---- Separating the modifier from the key in time ----
+ * Critical for RDP/VDI targets (e.g. Termidesk): otherwise Shift is lost, because the
+ * remote-input channel decomposes the atomic "Shift+key" HID report into separate events
+ * and races them. On a physical USB host these delays are harmless.
+ * g_shiftSetupMs — pause AFTER pressing Shift and BEFORE releasing it.
+ * g_keyHoldMs    — how long the key itself is held down.
+ * Tunable at runtime over BLE via "HOLD <setup> <hold>" (no reflashing needed).
+ */
+static volatile uint16_t g_shiftSetupMs = 12;
+static volatile uint16_t g_keyHoldMs    = 12;
+
 /* ================= LAYOUT ================= */
 
 enum LayoutMode { LAYOUT_EN, LAYOUT_RU };
@@ -221,6 +232,35 @@ static void applyCommandLine(String line) {
     return;
   }
 
+  if (line.startsWith("HOLD ")) {
+    line.remove(0, 5);
+    line.trim();
+
+    int sp = line.indexOf(' ');
+    if (sp < 0) {
+      txNotify("HOLD ERR\n");
+      return;
+    }
+    String a = line.substring(0, sp);
+    String b = line.substring(sp + 1);
+    a.trim();
+    b.trim();
+
+    int setupMs = a.toInt();
+    int holdMs  = b.toInt();
+
+    if (setupMs < 0) setupMs = 0;
+    if (holdMs  < 0) holdMs  = 0;
+    if (setupMs > 100) setupMs = 100;
+    if (holdMs  > 100) holdMs  = 100;
+
+    g_shiftSetupMs = (uint16_t)setupMs;
+    g_keyHoldMs    = (uint16_t)holdMs;
+
+    txNotify("HOLD OK " + String(g_shiftSetupMs) + " " + String(g_keyHoldMs) + "\n");
+    return;
+  }
+
   txNotify("CMD?\n");
 }
 
@@ -231,6 +271,59 @@ static void typeDelayChar() {
 }
 static void typeDelayEnter() {
   if (g_enterDelayMs) delay(g_enterDelayMs);
+}
+
+/* US layout: decide whether Shift is needed and return the BASE (unshifted) key.
+ * The base key must be pressed directly (e.g. '5', ';', 'a') so the internal asciimap
+ * does not add/clear Shift on its own — the modifier is driven manually, with delays. */
+static bool asciiToBase(uint8_t c, uint8_t &base, bool &needShift) {
+  if (c >= 'A' && c <= 'Z') { base = (uint8_t)(c - 'A' + 'a'); needShift = true;  return true; }
+  if (c >= 'a' && c <= 'z') { base = c;                        needShift = false; return true; }
+  if (c >= '0' && c <= '9') { base = c;                        needShift = false; return true; }
+  switch (c) {
+    case '!': base = '1';  needShift = true; return true;
+    case '@': base = '2';  needShift = true; return true;
+    case '#': base = '3';  needShift = true; return true;
+    case '$': base = '4';  needShift = true; return true;
+    case '%': base = '5';  needShift = true; return true;
+    case '^': base = '6';  needShift = true; return true;
+    case '&': base = '7';  needShift = true; return true;
+    case '*': base = '8';  needShift = true; return true;
+    case '(': base = '9';  needShift = true; return true;
+    case ')': base = '0';  needShift = true; return true;
+    case '_': base = '-';  needShift = true; return true;
+    case '+': base = '=';  needShift = true; return true;
+    case '{': base = '[';  needShift = true; return true;
+    case '}': base = ']';  needShift = true; return true;
+    case '|': base = '\\'; needShift = true; return true;
+    case ':': base = ';';  needShift = true; return true;
+    case '"': base = '\''; needShift = true; return true;
+    case '<': base = ',';  needShift = true; return true;
+    case '>': base = '.';  needShift = true; return true;
+    case '?': base = '/';  needShift = true; return true;
+    case '~': base = '`';  needShift = true; return true;
+    case '-': case '=': case '[': case ']': case '\\':
+    case ';': case '\'': case ',': case '.': case '/': case '`':
+      base = c; needShift = false; return true;
+  }
+  return false;
+}
+
+/* Press a key with the modifier explicitly separated in time (fixes Shift loss on RDP/VDI). */
+static void pressKeyTimed(uint8_t base, bool needShift) {
+  if (needShift) {
+    Keyboard.press(KEY_LEFT_SHIFT);
+    delay(g_shiftSetupMs);
+    Keyboard.press(base);
+    delay(g_keyHoldMs);
+    Keyboard.release(base);
+    delay(g_shiftSetupMs);
+    Keyboard.release(KEY_LEFT_SHIFT);
+  } else {
+    Keyboard.press(base);
+    delay(g_keyHoldMs);
+    Keyboard.release(base);
+  }
 }
 
 static void typeCodepoint(uint32_t cp) {
@@ -264,21 +357,22 @@ static void typeCodepoint(uint32_t cp) {
 
     ensureLayout(LAYOUT_RU);
 
-    if (upper) {
-      Keyboard.press(KEY_LEFT_SHIFT);
-      Keyboard.write((uint8_t)key);
-      Keyboard.release(KEY_LEFT_SHIFT);
-    } else {
-      Keyboard.write((uint8_t)key);
-    }
+    pressKeyTimed((uint8_t)key, upper);
     typeDelayChar();
     return;
   }
 
   ensureLayout(LAYOUT_EN);
 
-  if (cp < 128) Keyboard.write((uint8_t)cp);
-  else Keyboard.write('?');
+  uint8_t base;
+  bool needShift;
+  if (cp < 128 && asciiToBase((uint8_t)cp, base, needShift)) {
+    pressKeyTimed(base, needShift);
+  } else if (cp < 128) {
+    Keyboard.write((uint8_t)cp);   // other ASCII (control chars, etc.) — as before
+  } else {
+    Keyboard.write('?');
+  }
 
   typeDelayChar();
 }
@@ -301,7 +395,7 @@ class ServerCB : public BLEServerCallbacks {
 static bool looksLikeCommand(const String &v) {
   String s = v;
   s.trim();
-  return s.startsWith("AUTH ") || s.startsWith("PACE ");
+  return s.startsWith("AUTH ") || s.startsWith("PACE ") || s.startsWith("HOLD ");
 }
 
 class RXCB : public BLECharacteristicCallbacks {

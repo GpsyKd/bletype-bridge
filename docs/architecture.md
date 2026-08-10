@@ -120,9 +120,23 @@ These are handled by the sender.
 - editor loses focus
 - auto-indent mutates the text
 - VDI or IDE drops keystrokes
+- remote-input channel (RDP / VDI such as Termidesk) loses the Shift modifier
 
 These are outside BLE delivery and must be handled operationally:
 
 - use slower pacing
 - keep the target editor focused
 - prefer simple editors for exact text reproduction
+
+### Modifier timing on RDP / VDI
+
+A physical USB host receives `Shift+key` as one atomic HID report, so the modifier can never
+be separated from the key. Some remote-input channels (RDP, and VDI clients such as Termidesk)
+instead decompose that report into individual key events and can race them, dropping Shift —
+producing scrambled case and unshifted symbols.
+
+To stay robust there, the firmware types shifted characters as an explicitly time-separated
+sequence: `Shift down → wait → key down → hold → key up → wait → Shift up`. Each transition
+becomes a clean, separately-registered event. The two delays are configurable at runtime via
+the `HOLD` command (see [protocol.md](protocol.md)), defaulting to `12 12` ms. This is distinct
+from `PACE`, which only spaces characters apart and does not address the intra-character race.
